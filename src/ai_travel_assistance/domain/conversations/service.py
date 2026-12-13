@@ -166,7 +166,7 @@ async def send_message(
         )
     )
     conversation.updated_at = now
-    await session.flush()
+    await session.commit()
 
     response = await gateway.generate(
         ModelRequest(
@@ -188,15 +188,6 @@ async def send_message(
         )
         if current is None:
             raise PermissionError("User does not own this conversation")
-        if attempt == 1:
-            session.add(
-                Message(
-                    conversation_id=current.id,
-                    role="user",
-                    content=cleaned_message,
-                    created_at=now,
-                )
-            )
 
         draft = Message(
             conversation_id=current.id,
