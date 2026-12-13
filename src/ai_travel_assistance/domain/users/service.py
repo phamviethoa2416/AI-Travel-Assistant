@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import dataclass
 from datetime import timedelta
 
 from sqlalchemy import select, update
@@ -22,6 +23,27 @@ ROLE_MEMBER = "member"
 LAST_SEEN_UPDATE_INTERVAL = timedelta(minutes=5)
 
 
+class AuthenticationError(ValueError):
+    pass
+
+
+class RateLimitExceededError(ValueError):
+    def __init__(
+            self,
+            message: str = "Too many login attempts",
+            *,
+            retry_after: int,
+    ) -> None:
+        super().__init__(message)
+        self.retry_after = max(1, retry_after)
+
+
+@dataclass(frozen=True, slots=True)
+class IssuedSession:
+    token: str
+    user: User
+
+
 async def create_user(
         session: AsyncSession,
         *,
@@ -30,6 +52,13 @@ async def create_user(
         password: str,
         role: str = ROLE_MEMBER,
 ) -> User:
+    normalized_email = email.strip().lower()
+    cleaned_name = display_name.strip()
+    if not normalized_email or "@" not in normalized_email:
+        raise ValueError("Invalid email address")
+    if not cleaned_name:
+        raise ValueError("Display name cannot be empty")
+
     role_obj = (await session.execute(select(Role).where(Role.name == role))).scalar_one_or_none()
     if role_obj is None:
         raise ValueError(f"Unknown role: {role}")
@@ -37,8 +66,8 @@ async def create_user(
     password_hash = await asyncio.to_thread(hash_password, password)
 
     user = User(
-        email=email.strip().lower(),
-        display_name=display_name.strip(),
+        email=normalized_email,
+        display_name=cleaned_name,
         password_hash=password_hash,
         role_id=role_obj.id,
     )
@@ -56,7 +85,7 @@ async def authenticate(
         ttl_hours: int,
         user_agent: str | None = None,
         ip_address: str | None = None,
-) -> tuple[str, User]:
+) -> IssuedSession:
     normalized_email = email.strip().lower()
     stmt = select(User).where(User.email == normalized_email)
     user = (await session.execute(stmt)).scalar_one_or_none()
@@ -68,10 +97,14 @@ async def authenticate(
     )
 
     if not ok or user is None or not user.is_active:
-        raise ValueError("Invalid email or password")
+        raise AuthenticationError("Invalid email or password")
 
     if needs_rehash(user.password_hash):
-        user.password_hash = await asyncio.to_thread(hash_password, password)
+        user.password_hash = await asyncio.to_thread(
+            hash_password,
+            password,
+            enforce_min_length=False,
+        )
 
     token = new_session_token()
     session.add(
@@ -84,7 +117,7 @@ async def authenticate(
         )
     )
     await session.flush()
-    return token, user
+    return IssuedSession(token=token, user=user)
 
 
 async def resolve_session(
