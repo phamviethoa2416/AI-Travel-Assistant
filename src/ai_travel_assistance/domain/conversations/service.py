@@ -4,6 +4,7 @@ import uuid
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import StaleDataError
 
 from ai_travel_assistance.db.base import utcnow
 from ai_travel_assistance.db.models import Conversation, Message, User
@@ -41,6 +42,28 @@ You are an AI Travel Assistant specializing in independent (self-guided) travel 
 HISTORY_LIMIT = 50
 
 
+async def list_messages(
+        session: AsyncSession,
+        conversation_id: uuid.UUID,
+        owner: User,
+        limit: int = HISTORY_LIMIT,
+        offset: int = 0,
+) -> list[Message]:
+    conversation = await get_conversation(session, conversation_id, owner)
+    if conversation is None:
+        raise PermissionError("User does not own this conversation")
+    rows = (
+        await session.execute(
+            select(Message)
+            .where(Message.conversation_id == conversation.id)
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
+    ).scalars().all()
+    return list(reversed(rows))
+
+
 async def get_conversation(
         session: AsyncSession,
         conversation_id: uuid.UUID,
@@ -59,17 +82,10 @@ async def get_conversation(
 async def get_recent_messages(
         session: AsyncSession,
         conversation_id: uuid.UUID,
+        owner: User,
         limit: int = HISTORY_LIMIT,
 ) -> list[Message]:
-    rows = (
-        await session.execute(
-            select(Message)
-            .where(Message.conversation_id == conversation_id)
-            .order_by(Message.created_at.desc())
-            .limit(limit)
-        )
-    ).scalars().all()
-    return list(reversed(rows))
+    return await list_messages(session, conversation_id, owner, limit=limit, offset=0)
 
 
 def build_prompt(history: list[Message], new_text: str) -> list[PromptMessage]:
@@ -89,7 +105,23 @@ def build_prompt(history: list[Message], new_text: str) -> list[PromptMessage]:
                 )
             )
         elif message.role == "assistant":
-            messages.append(PromptMessage.text("assistant", message.content))
+            messages.append(
+                PromptMessage.text(
+                    "assistant",
+                    message.content,
+                    label=DataLabel.TRIP_CONTEXT,
+                )
+            )
+        elif message.role == "system":
+            messages.append(
+                PromptMessage.text(
+                    "system",
+                    message.content,
+                    label=DataLabel.TRIP_CONTEXT,
+                )
+            )
+        else:
+            raise ValueError(f"Unknown message role: {message.role}")
 
     messages.append(
         PromptMessage(
@@ -121,8 +153,20 @@ async def send_message(
     if not cleaned_message:
         raise ValueError("Message cannot be empty")
 
-    history = await get_recent_messages(session, conversation.id, limit=HISTORY_LIMIT)
+    history = await get_recent_messages(session, conversation.id, user, limit=HISTORY_LIMIT)
     prompt = build_prompt(history, cleaned_message)
+
+    now = utcnow()
+    session.add(
+        Message(
+            conversation_id=conversation.id,
+            role="user",
+            content=cleaned_message,
+            created_at=now,
+        )
+    )
+    conversation.updated_at = now
+    await session.flush()
 
     response = await gateway.generate(
         ModelRequest(
@@ -134,22 +178,44 @@ async def send_message(
         target=target,
     )
 
-    now = utcnow()
-    user_msg = Message(
-        conversation_id=conversation.id,
-        role="user",
-        content=cleaned_message,
-        created_at=now,
-    )
-    reply = Message(
-        conversation_id=conversation.id,
-        role="assistant",
-        content=response.content,
-        model_target=response.target,
-        created_at=utcnow(),
-    )
-    session.add_all([user_msg, reply])
+    conversation_id = conversation.id
+    reply: Message | None = None
+    for attempt in range(2):
+        current = (
+            conversation
+            if attempt == 0
+            else await get_conversation(session, conversation_id, user)
+        )
+        if current is None:
+            raise PermissionError("User does not own this conversation")
+        if attempt == 1:
+            session.add(
+                Message(
+                    conversation_id=current.id,
+                    role="user",
+                    content=cleaned_message,
+                    created_at=now,
+                )
+            )
 
-    conversation.updated_at = reply.created_at
-    await session.flush()
+        draft = Message(
+            conversation_id=current.id,
+            role="assistant",
+            content=response.content,
+            model_target=response.target,
+            created_at=utcnow(),
+        )
+        session.add(draft)
+        current.updated_at = draft.created_at
+        try:
+            await session.flush()
+            reply = draft
+            break
+        except StaleDataError:
+            await session.rollback()
+            if attempt == 1:
+                raise
+
+    if reply is None:
+        raise RuntimeError("Assistant reply was not persisted")
     return reply, response
