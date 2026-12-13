@@ -50,7 +50,9 @@ class User(BaseModel):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, server_default=func.now(), onupdate=utcnow
     )
-    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    version: Mapped[int] = mapped_column(
+        Integer, default=1, server_default=text("1"), nullable=False
+    )
 
     role: Mapped[Role] = relationship(lazy="joined")
 
@@ -69,7 +71,7 @@ class UserSession(BaseModel):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, server_default=func.now()
     )
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     last_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, server_default=func.now()
     )
@@ -90,7 +92,9 @@ class Conversation(BaseModel):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, server_default=func.now(), onupdate=utcnow
     )
-    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    version: Mapped[int] = mapped_column(
+        Integer, default=1, server_default=text("1"), nullable=False
+    )
 
     messages: Mapped[list[Message]] = relationship(
         back_populates="conversation",
@@ -206,6 +210,7 @@ class CostLedger(BaseModel):
     occurred_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, server_default=func.now()
     )
+    type: Mapped[str] = mapped_column(String(20))
     target: Mapped[str] = mapped_column(String(80))
     model: Mapped[str | None] = mapped_column(String(200), nullable=True)
     user_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -227,4 +232,5 @@ class CostLedger(BaseModel):
         CheckConstraint("input_tokens >= 0 AND output_tokens >= 0", name="tokens_non_negative"),
         CheckConstraint("quantity >= 0", name="quantity_non_negative"),
         Index("ix_cost_ledger_occurred_at", "occurred_at"),
+        Index("ix_cost_ledger_currency_occurred_at", "currency", "occurred_at"),
     )

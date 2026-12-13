@@ -18,6 +18,11 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def month_start(reference: datetime | None = None) -> datetime:
+    dt = (reference or utcnow()).astimezone(UTC)
+    return dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
 class BaseModel(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
