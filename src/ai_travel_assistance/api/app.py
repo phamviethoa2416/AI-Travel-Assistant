@@ -8,13 +8,12 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response, status, HTTPException
 from fastapi.responses import JSONResponse
-from sqlalchemy import text, create_engine
+from sqlalchemy import text
 
 from ai_travel_assistance import __version__
-from ai_travel_assistance.api.routers import auth, admin
+from ai_travel_assistance.api.routers import auth, admin, conversations
 from ai_travel_assistance.config import get_settings, Settings
-from ai_travel_assistance.db.session import create_sessionmaker
-from ai_travel_assistance.domain import conversations
+from ai_travel_assistance.db.session import create_engine, create_sessionmaker
 
 logger = logging.getLogger("ai_travel_assistance.api")
 

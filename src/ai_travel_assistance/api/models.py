@@ -6,10 +6,12 @@ from decimal import Decimal
 
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 
+from ai_travel_assistance.domain.users.security import MIN_PASSWORD_LENGTH
+
 
 class Login(BaseModel):
     email: str = Field(min_length=3, max_length=255)
-    password: str = Field(min_length=8, max_length=255)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=255)
 
     @field_validator("email")
     @classmethod

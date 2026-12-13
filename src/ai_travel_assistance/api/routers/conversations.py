@@ -18,7 +18,7 @@ from ai_travel_assistance.db.models import Conversation, Message
 from ai_travel_assistance.domain.conversations.service import (
     HISTORY_LIMIT,
     get_conversation,
-    get_recent_messages,
+    list_messages as load_messages,
     send_message,
 )
 from ai_travel_assistance.domain.users.service import ROLE_ADMIN
@@ -50,7 +50,7 @@ async def list_conversations(
     rows = await session.execute(
         select(Conversation)
         .where(Conversation.owner_id == user.id)
-        .order_by(Conversation.updated_at.desc())
+        .order_by(Conversation.updated_at.desc(), Conversation.id.desc())
         .limit(limit)
         .offset(offset)
     )
@@ -63,9 +63,12 @@ async def list_messages(
         user: CurrentUser,
         session: SessionDep,
         limit: int = Query(default=HISTORY_LIMIT, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
 ) -> list[Message]:
     try:
-        return await get_recent_messages(session, conversation_id, user, limit=limit)
+        return await load_messages(
+            session, conversation_id, user, limit=limit, offset=offset
+        )
     except PermissionError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Not found") from exc
 
