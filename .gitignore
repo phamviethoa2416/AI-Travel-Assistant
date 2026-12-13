@@ -6,7 +6,20 @@ dist/
 wheels/
 *.egg-info
 
-# Virtual environments
-.venv
+# Virtual environments & caches
+.venv/
+.ruff_cache/
+.mypy_cache/
+.pytest_cache/
+.coverage
 
-.idea
+# Local environment secrets
+.env
+.env.*
+!.env.example
+
+# IDE & OS
+.idea/
+.vscode/
+.DS_Store
+*.log
