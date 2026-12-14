@@ -25,10 +25,10 @@ _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
 
 class ProviderCall(BaseModel):
-    model: str
-    messages: list[ChatMessage]
+    model: str = Field(min_length=1)
+    messages: list[ChatMessage] = Field(min_length=1)
     response_schema: dict[str, Any] | None = None
-    schema_name: str = "result"
+    schema_name: str = Field(default="result", min_length=1)
     tools: list[ToolSpec] = Field(default_factory=list)
     max_output_tokens: int = Field(default=1024, gt=0)
     temperature: float | None = Field(default=0.0, ge=0.0, le=2.0)
@@ -39,6 +39,7 @@ class ProviderResult(BaseModel):
     tool_calls: list[ToolCallOut] = Field(default_factory=list)
     structured: Any | None = None
     usage: Usage = Field(default_factory=Usage)
+    usage_reported: bool = False
     ttft_ms: float | None = Field(default=None, ge=0.0)
     latency_ms: float = Field(default=0.0, ge=0.0)
     finish_reason: str | None = None
@@ -47,7 +48,8 @@ class ProviderResult(BaseModel):
 class EmbeddingResult(BaseModel):
     vectors: list[list[float]]
     usage: Usage = Field(default_factory=Usage)
-    latency: float = Field(default=0.0, ge=0.0)
+    usage_reported: bool = False
+    latency_ms: float = Field(default=0.0, ge=0.0)
 
 
 class ProviderError(RuntimeError):
@@ -97,11 +99,10 @@ def parse_retry_after(value: str | None) -> float | None:
 
 
 def raise_for_status(response: httpx.Response, body: str | None = None) -> None:
-    if response.status_code < 400:
+    if 200 <= response.status_code < 300:
         return
-    detail = (body or "")[:500]
     raise ProviderError(
-        f"HTTP {response.status_code}: {detail}",
+        f"Provider returned HTTP {response.status_code}",
         retryable=response.status_code in RETRYABLE_STATUS,
         status=response.status_code,
         retry_after=parse_retry_after(response.headers.get("retry-after")),
@@ -111,12 +112,12 @@ def raise_for_status(response: httpx.Response, body: str | None = None) -> None:
 def parse_response(response: httpx.Response) -> dict[str, Any]:
     try:
         data = response.json()
-    except ValueError as exc:
+    except (ValueError, RecursionError):
         raise ProviderError(
-            f"Invalid JSON response body: {response.text[:200]}",
+            "Invalid JSON response body",
             retryable=True,
             status=response.status_code,
-        ) from exc
+        ) from None
     if not isinstance(data, dict):
         raise ProviderError(
             f"Expected JSON object from provider, got {type(data).__name__}",
@@ -143,8 +144,6 @@ async def iter_sse(response: httpx.Response) -> AsyncIterator[tuple[str | None, 
             event = value
         elif name == "data":
             data.append(value)
-    if data:
-        yield event, "\n".join(data)
 
 
 def first_json_value(text: str) -> Any | None:
@@ -181,12 +180,52 @@ def parse_json_lenient(text: str) -> Any | None:
 
 
 def parse_json_object(value: Any) -> dict[str, Any] | None:
-    if isinstance(value, dict):
-        return value
-    if not isinstance(value, str):
+    try:
+        if isinstance(value, dict):
+            parsed = value
+        elif isinstance(value, str):
+            parsed = json.loads(value)
+        else:
+            return None
+        return parsed if isinstance(parsed, dict) and valid_json(parsed) else None
+    except (ValueError, TypeError, RecursionError):
         return None
-    parsed = parse_json_lenient(value)
-    return parsed if isinstance(parsed, dict) else None
+
+
+def valid_json(value: Any) -> bool:
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and valid_json(v) for k, v in value.items())
+    if isinstance(value, list):
+        return all(valid_json(v) for v in value)
+    return value is None or isinstance(value, (str, int, bool))
+
+
+def response_object(value: Any, field: str) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ProviderError(f"Invalid provider response object: {field}", retryable=False)
+    return value
+
+
+def response_list(value: Any, field: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise ProviderError(f"Invalid provider response list: {field}", retryable=False)
+    return value
+
+
+def response_text(value: Any, field: str) -> str:
+    if not isinstance(value, str):
+        raise ProviderError(f"Invalid provider response text: {field}", retryable=False)
+    return value
+
+
+def token_count(value: Any) -> int:
+    if value is None:
+        return 0
+    if type(value) is not int or value < 0:
+        raise ProviderError("Invalid provider token usage", retryable=False)
+    return value
 
 
 class Stopwatch:

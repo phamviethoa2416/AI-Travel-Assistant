@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 import httpx
@@ -16,7 +17,8 @@ from ai_travel_assistance.models.providers.base import (
     parse_response,
     iter_sse,
     parse_json_lenient,
-    RETRYABLE_STATUS, parse_json_object
+    RETRYABLE_STATUS, parse_json_object, response_object, response_list,
+    response_text, token_count
 )
 from ai_travel_assistance.models.registry import ModelTarget
 
@@ -32,6 +34,7 @@ class OpenAIProvider:
             raise ValueError(f"Target '{target.name}' requires a non-empty base_url")
 
         self.target = target
+        self._owns_client = client is None
         self.headers = {"Content-Type": "application/json"}
         key = target.api_key()
         if key:
@@ -63,13 +66,13 @@ class OpenAIProvider:
                 headers=self.headers,
             )
         except httpx.HTTPError as exc:
-            raise ProviderError(f"Network error: {type(exc).__name__}: {exc}", retryable=True)
-        raise_for_status(response, response.text)
+            raise ProviderError(f"Network error: {type(exc).__name__}", retryable=True) from None
+        raise_for_status(response)
         return self.from_completion(parse_response(response), call, sw)
 
     async def embedding(self, model: str, texts: list[str]) -> EmbeddingResult:
         if not texts:
-            return EmbeddingResult(vectors=[], usage=Usage(), latency=0.0)
+            return EmbeddingResult(vectors=[], usage=Usage(), usage_reported=True, latency_ms=0.0)
         sw = Stopwatch()
         try:
             response = await self.client.post(
@@ -78,8 +81,8 @@ class OpenAIProvider:
                 headers=self.headers,
             )
         except httpx.HTTPError as exc:
-            raise ProviderError(f"Network error: {type(exc).__name__}: {exc}", retryable=True)
-        raise_for_status(response, response.text)
+            raise ProviderError(f"Network error: {type(exc).__name__}", retryable=True) from None
+        raise_for_status(response)
         data = parse_response(response)
         rows = data.get("data") or []
         if not isinstance(rows, list):
@@ -91,16 +94,22 @@ class OpenAIProvider:
                     "Embedding response row is missing embedding",
                     retryable=False,
                 )
-            index = row.get("index", 0)
-            if not isinstance(index, int):
+            index = row.get("index")
+            if type(index) is not int:
                 raise ProviderError(
                     "Embedding response row has an invalid index",
                     retryable=False,
                 )
             vector = row["embedding"]
-            if not all(isinstance(item, (int, float)) for item in vector):
+            try:
+                valid = bool(vector) and all(
+                    type(item) in (int, float) and math.isfinite(item) for item in vector
+                )
+            except OverflowError:
+                valid = False
+            if not valid:
                 raise ProviderError(
-                    "Embedding response vector contains a non-numeric value",
+                    "Embedding response vector is empty or contains an invalid value",
                     retryable=False,
                 )
             parsed.append((index, [float(item) for item in vector]))
@@ -110,15 +119,21 @@ class OpenAIProvider:
                 retryable=False,
             )
         parsed.sort(key=lambda item: item[0])
-        usage = data.get("usage") or {}
+        if [index for index, _ in parsed] != list(range(len(texts))):
+            raise ProviderError("Invalid embedding indices", retryable=False)
+        if len({len(vector) for _, vector in parsed}) != 1:
+            raise ProviderError("Inconsistent embedding dimensions", retryable=False)
+        usage = response_object(data.get("usage") or {}, "usage")
         return EmbeddingResult(
             vectors=[vector for _index, vector in parsed],
-            usage=Usage(input_tokens=int(usage.get("prompt_tokens") or 0)),
-            latency=sw.elapsed_ms / 1000,
+            usage=Usage(input_tokens=token_count(usage.get("prompt_tokens"))),
+            usage_reported=usage.get("prompt_tokens") is not None,
+            latency_ms=sw.elapsed_ms,
         )
 
     async def aclose(self) -> None:
-        await self.client.aclose()
+        if self._owns_client:
+            await self.client.aclose()
 
     def body(self, call: ProviderCall, stream: bool) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -162,17 +177,17 @@ class OpenAIProvider:
             call: ProviderCall,
             sw: Stopwatch,
     ) -> ProviderResult:
-        choice = ((data.get("choices") or [{}])[0]) or {}
-        msg = choice.get("message") or {}
+        choices = response_list(data.get("choices"), "choices")
+        if not choices:
+            raise ProviderError("Provider returned no completion choices", retryable=False)
+        choice = response_object(choices[0], "choice")
+        msg = response_object(choice.get("message"), "message")
         content = self.content_text(msg.get("content"))
 
         tool_calls = []
-        for tc in msg.get("tool_calls") or []:
-            if not isinstance(tc, dict):
-                continue
-            func = tc.get("function") or {}
-            if not isinstance(func, dict):
-                func = {}
+        for tc in response_list(msg.get("tool_calls") or [], "tool_calls"):
+            tc = response_object(tc, "tool_call")
+            func = response_object(tc.get("function"), "function")
             tool_calls.append(
                 self.tool_call(
                     call_id=tc.get("id"),
@@ -181,29 +196,34 @@ class OpenAIProvider:
                 )
             )
 
-        usage = data.get("usage") or {}
+        finish = choice.get("finish_reason")
+        if finish is not None:
+            finish = response_text(finish, "finish_reason")
+        if tool_calls and finish in {"length", "content_filter"}:
+            raise ProviderError("Incomplete tool call response", retryable=False)
+        usage = response_object(data.get("usage") or {}, "usage")
         return ProviderResult(
             content=content,
             tool_calls=tool_calls,
             structured=parse_json_lenient(content) if call.response_schema is not None else None,
             usage=Usage(
-                input_tokens=int(usage.get("prompt_tokens") or 0),
-                output_tokens=int(usage.get("completion_tokens") or 0),
+                input_tokens=token_count(usage.get("prompt_tokens")),
+                output_tokens=token_count(usage.get("completion_tokens")),
             ),
+            usage_reported=all(usage.get(key) is not None for key in ("prompt_tokens", "completion_tokens")),
             latency_ms=sw.elapsed_ms,
-            finish_reason=choice.get("finish_reason"),
+            finish_reason=finish,
         )
 
     def tool_call(self, *, call_id: str | None, name: str, arguments: Any) -> ToolCallOut:
-        if isinstance(arguments, dict):
-            raw = json.dumps(arguments, ensure_ascii=False)
-            parsed = arguments
-        elif isinstance(arguments, str):
-            raw = arguments
-            parsed = parse_json_object(arguments) or {}
-        else:
-            raw = "" if arguments is None else str(arguments)
-            parsed = {}
+        parsed = parse_json_object(arguments)
+        if parsed is None:
+            raise ProviderError("Invalid tool call arguments", retryable=False)
+        if not isinstance(name, str) or not name.strip():
+            raise ProviderError("Invalid tool call name", retryable=False)
+        if call_id is not None and not isinstance(call_id, str):
+            raise ProviderError("Invalid tool call ID", retryable=False)
+        raw = arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
         return ToolCallOut(
             id=call_id,
             name=name,
@@ -224,13 +244,15 @@ class OpenAIProvider:
                 elif isinstance(item, dict) and isinstance(item.get("text"), str):
                     parts.append(item["text"])
             return "".join(parts)
-        return str(value)
+        raise ProviderError("Invalid completion content", retryable=False)
 
     async def generate_stream(self, call: ProviderCall, sw: Stopwatch) -> ProviderResult:
         content: list[str] = []
         tools: dict[int, dict[str, str | None]] = {}
         usage = Usage()
+        usage_reported = False
         finish: str | None = None
+        completed = False
 
         async with self.client.stream(
                 "POST",
@@ -238,63 +260,76 @@ class OpenAIProvider:
                 json=self.body(call, stream=True),
                 headers=self.headers,
         ) as response:
-            if response.status_code >= 400:
-                body = (await response.aread()).decode(errors="replace")
-                raise_for_status(response, body)
+            raise_for_status(response)
             async for _event, data in iter_sse(response):
                 if data.strip() == "[DONE]":
+                    completed = True
                     break
                 try:
                     chunk = json.loads(data)
-                except json.JSONDecodeError as exc:
+                except (ValueError, RecursionError):
                     raise ProviderError(
-                        f"Invalid SSE chunk: {data[:200]}", retryable=False
-                    ) from exc
+                        "Invalid SSE chunk", retryable=False
+                    ) from None
+                chunk = response_object(chunk, "SSE chunk")
 
                 if chunk.get("error"):
                     err = chunk["error"]
                     code = err.get("code") if isinstance(err, dict) else None
-                    retryable = code in RETRYABLE_STATUS or (
+                    retryable = (type(code) is int and code in RETRYABLE_STATUS) or (
                             isinstance(err, dict)
-                            and err.get("type") in {"server_error", "rate_limit_error"}
+                            and err.get("type") in ("server_error", "rate_limit_error")
                     )
-                    raise ProviderError(f"Stream error: {err}", retryable=retryable)
+                    raise ProviderError("Provider returned a stream error", retryable=retryable)
 
                 if chunk.get("usage"):
-                    u = chunk["usage"]
+                    u = response_object(chunk["usage"], "usage")
                     usage = Usage(
-                        input_tokens=int(u.get("prompt_tokens") or 0),
-                        output_tokens=int(u.get("completion_tokens") or 0),
+                        input_tokens=token_count(u.get("prompt_tokens")),
+                        output_tokens=token_count(u.get("completion_tokens")),
                     )
+                    usage_reported = all(u.get(key) is not None for key in ("prompt_tokens", "completion_tokens"))
 
-                for choice in chunk.get("choices") or []:
-                    delta = choice.get("delta") or {}
+                for choice in response_list(chunk.get("choices") or [], "choices"):
+                    choice = response_object(choice, "choice")
+                    delta = response_object(choice.get("delta") or {}, "delta")
                     piece = self.content_text(delta.get("content"))
                     if piece:
                         sw.mark_first()
                         content.append(piece)
-                    for pos, tc in enumerate(delta.get("tool_calls") or []):
-                        sw.mark_first()
+                    for pos, tc in enumerate(response_list(delta.get("tool_calls") or [], "tool_calls")):
+                        tc = response_object(tc, "tool_call")
                         idx = tc.get("index")
-                        slot_key = idx if isinstance(idx, int) else pos
+                        if idx is not None and (type(idx) is not int or idx < 0):
+                            raise ProviderError("Invalid tool call index", retryable=False)
+                        slot_key = idx if idx is not None else pos
                         slot = tools.setdefault(
                             slot_key, {"id": None, "name": "", "arguments": ""}
                         )
                         if tc.get("id"):
-                            slot["id"] = tc["id"]
-                        fn = tc.get("function") or {}
-                        fn_name = fn.get("name") or ""
+                            slot["id"] = response_text(tc["id"], "tool_call.id")
+                        fn = response_object(tc.get("function") or {}, "function")
+                        fn_name = response_text(fn.get("name") or "", "function.name")
+                        arguments = response_text(fn.get("arguments") or "", "function.arguments")
+                        if fn_name or arguments:
+                            sw.mark_first()
                         if fn_name and slot["name"] != fn_name:
                             slot["name"] = fn_name if not slot["name"] else f"{slot['name']}{fn_name}"
-                        slot["arguments"] = (slot["arguments"] or "") + (fn.get("arguments") or "")
+                        slot["arguments"] = (slot["arguments"] or "") + arguments
                     if choice.get("finish_reason"):
-                        finish = choice["finish_reason"]
+                        finish = response_text(choice["finish_reason"], "finish_reason")
+
+            if not completed or finish is None:
+                raise ProviderError("Incomplete streaming response", retryable=True)
+            if tools and finish in {"length", "content_filter"}:
+                raise ProviderError("Incomplete tool call response", retryable=False)
 
             text = "".join(content)
             return ProviderResult(
                 content=text,
                 tool_calls=[
                     self.tool_call(
+                        call_id=v.get("id"),
                         name=v.get("name") or "",
                         arguments=v.get("arguments") or "",
                     )
@@ -302,6 +337,7 @@ class OpenAIProvider:
                 ],
                 structured=parse_json_lenient(text) if call.response_schema is not None else None,
                 usage=usage,
+                usage_reported=usage_reported,
                 ttft_ms=sw.ttft_ms,
                 latency_ms=sw.elapsed_ms,
                 finish_reason=finish,
