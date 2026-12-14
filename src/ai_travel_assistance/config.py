@@ -55,8 +55,20 @@ class Settings(BaseSettings):
         if self.session_cookie_secure is None:
             self.session_cookie_secure = self.env == "production"
 
-        if self.env == "production" and "postgres:postgres@localhost" in str(self.database_url):
-            raise ValueError("Production environment cannot use default local database credentials.")
+        if self.env == "production":
+            for host in self.database_url.hosts():
+                if (
+                        host.get("username") == "postgres"
+                        and host.get("password") == "postgres"
+                ):
+                    raise ValueError(
+                        "Default database credentials are not allowed."
+                    )
+
+            if not self.cookie_secure:
+                raise ValueError(
+                    "Secure session cookies are required in production."
+                )
 
         if self.budget_monthly_soft_cap > self.budget_monthly_hard_cap:
             raise ValueError("budget_monthly_soft_cap cannot exceed budget_monthly_hard_cap.")
