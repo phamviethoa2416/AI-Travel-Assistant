@@ -71,7 +71,6 @@ class ModelTarget(BaseModel):
     max_tokens_param: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     stream: bool = True
     supports_stream_usage: bool = True
-    strict_json_schema: bool = True
     supports_temperature: bool = True
     extra_body: dict[str, Any] = Field(
         default_factory=dict,
@@ -142,7 +141,7 @@ class ModelsConfig(BaseModel):
         return {t.name: t for t in self.targets}
 
 
-_ENV_REF = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?\}")
+_ENV_REF = re.compile(r"\$\{([A-Z0-9_]+)(?::-([^}]*))?}")
 
 
 def load_models_config(path: Path) -> ModelsConfig:
