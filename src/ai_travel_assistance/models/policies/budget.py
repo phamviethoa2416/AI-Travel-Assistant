@@ -21,7 +21,9 @@ Q6 = Decimal("0.000001")
 
 
 class BudgetExceeded(Exception):
-    pass
+    def __init__(self, message: str, *, scope: str = "monthly") -> None:
+        super().__init__(message)
+        self.scope = scope
 
 
 class UnpricedTarget(Exception):
@@ -175,7 +177,8 @@ class BudgetGuard:
             raise ValueError("Estimate must be non-negative")
         if estimate > self.per_request_max:
             raise BudgetExceeded(
-                f"Estimated {estimate} {self.currency} exceeds per-request max {self.per_request_max}"
+                f"Estimated {estimate} {self.currency} exceeds per-request max {self.per_request_max}",
+                scope="request",
             )
 
         spent = await self.ledger.month_total(self.currency) + self._in_flight
@@ -190,7 +193,7 @@ class BudgetGuard:
     async def hold(self, target: ModelTarget, estimate: Decimal) -> AsyncIterator[bool]:
         async with self._lock:
             soft_warning = await self.check(target, estimate)
-            self._in_flight = estimate
+            self._in_flight += estimate
         try:
             yield soft_warning
         finally:

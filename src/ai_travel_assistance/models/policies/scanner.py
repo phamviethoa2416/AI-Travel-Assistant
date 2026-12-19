@@ -14,8 +14,8 @@ def _luhn(digits: str) -> bool:
             d *= 2
             if d > 9:
                 d -= 9
-            total += d
-            alt = not alt
+        total += d
+        alt = not alt
     return total % 10 == 0
 
 
@@ -99,8 +99,12 @@ def scan(text: str, *, redact_private: bool) -> ScanResult:
         result.secrets["card_number"] += n
 
     for kind, pattern in _WHOLE_SECRET_PATTERNS.items():
-        placeholder = f"[REDACTED:{kind}]"
-        t, n = _sub(pattern, lambda _m, ph=placeholder: ph, t)
+        t, n = _sub(pattern, lambda _m, k=kind: f"[REDACTED:{k}]", t)
+        if n:
+            result.secrets[kind] += n
+
+    for kind, pattern in _CONTEXT_SECRET_PATTERNS.items():
+        t, n = _sub(pattern, lambda m, k=kind: m.group(1) + f"[REDACTED:{k}]", t)
         if n:
             result.secrets[kind] += n
 
