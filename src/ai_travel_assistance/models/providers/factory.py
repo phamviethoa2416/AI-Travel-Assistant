@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import anthropic
+import openai
 from langchain_anthropic import ChatAnthropic
 from langchain_core.embeddings import Embeddings
 from langchain_core.language_models import BaseChatModel
@@ -35,7 +37,7 @@ def build_chat_model(
                 model=target.model,
                 base_url=target.base_url,
                 api_key=SecretStr(target.api_key() or NO_KEY),
-                timeout=target.timeout,
+                timeout=openai.Timeout(target.timeout, connect=target.connect_timeout),
                 max_retries=target.max_retries,
                 streaming=target.stream,
                 stream_usage=target.supports_stream_usage,
@@ -54,7 +56,7 @@ def build_chat_model(
                 base_url=target.base_url,
                 api_key=SecretStr(target.api_key() or ""),
                 max_tokens=max_output_tokens,
-                default_request_timeout=target.timeout,
+                default_request_timeout=anthropic.Timeout(target.timeout, connect=target.connect_timeout),
                 max_retries=target.max_retries,
                 streaming=target.stream,
                 stream_usage=target.supports_stream_usage,
@@ -73,7 +75,7 @@ def build_embeddings(target: ModelTarget) -> Embeddings:
         model=target.model,
         base_url=target.base_url,
         api_key=SecretStr(target.api_key() or NO_KEY),
-        timeout=target.timeout,
+        timeout=openai.Timeout(target.timeout, connect=target.connect_timeout),
         max_retries=target.max_retries,
         check_embedding_ctx_length=False,
     )

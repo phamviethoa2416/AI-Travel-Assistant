@@ -67,6 +67,7 @@ class ModelTarget(BaseModel):
     cost_model: Literal["per_token", "per_gpu_hour", "free"] = "per_token"
     pricing: Pricing | None = None
     timeout: float = Field(default=120.0, gt=0)
+    connect_timeout: float = Field(default=5.0, gt=0)
     max_retries: int = Field(default=2, ge=0)
     max_tokens_param: Literal["max_tokens", "max_completion_tokens"] = "max_tokens"
     stream: bool = True
