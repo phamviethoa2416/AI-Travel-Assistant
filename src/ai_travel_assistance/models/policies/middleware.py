@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Callable, Awaitable, cast
+from typing import Any, Callable, Awaitable, cast, TYPE_CHECKING
 
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain_core.messages import trim_messages, AnyMessage, AIMessage
@@ -10,9 +10,11 @@ from langgraph.errors import GraphBubbleUp
 
 from ai_travel_assistance.db import utcnow
 from ai_travel_assistance.models.contracts import TurnContext, META_KEY, Usage
-from ai_travel_assistance.models.gateway import ModelGateway, GatewayError
 from ai_travel_assistance.models.policies.budget import estimate_cost, UnpricedTarget, BudgetExceeded, token_cost
 from ai_travel_assistance.models.policies.outbound import OutboundBlocked
+
+if TYPE_CHECKING:
+    from ai_travel_assistance.models.gateway import ModelGateway
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +36,8 @@ class RoutingPolicyMiddleware(AgentMiddleware[Any, TurnContext]):
             request: ModelRequest[TurnContext],
             handler: Callable[[ModelRequest[TurnContext]], Awaitable[ModelResponse[Any]]],
     ) -> ModelResponse[Any]:
+        from ai_travel_assistance.models.gateway import GatewayError
+
         gw = self.gateway
         ctx = request.runtime.context if request.runtime and request.runtime.context else TurnContext()
 
