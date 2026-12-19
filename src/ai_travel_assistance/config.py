@@ -39,10 +39,28 @@ class Settings(BaseSettings):
     routing_config: Path = REPO_ROOT / "configs" / "routing.yaml"
     policy_config: Path = REPO_ROOT / "configs" / "policy.yaml"
 
+    gateway_enabled: bool = Field(
+        default=True,
+        description="Build the model gateway/agent at startup (requires models/routing/policy configs)",
+    )
+    checkpointer_setup: bool = Field(
+        default=True,
+        description="Create/upgrade LangGraph checkpoint tables at startup",
+    )
+    checkpointer_pool_size: int = Field(default=5, ge=1)
+    history_limit: int = Field(default=50, ge=2, description="Max messages sent to the model per call")
+    model_call_limit: int = Field(default=10, ge=1, description="Max model calls per agent run")
+
     budget_currency: str = Field(default="USD", min_length=3, max_length=3)
     budget_monthly_soft_cap: Decimal = Field(default=Decimal("40"), ge=0)
     budget_monthly_hard_cap: Decimal = Field(default=Decimal("60"), ge=0)
     budget_per_request_max: Decimal = Field(default=Decimal("0.50"), gt=0)
+
+    @property
+    def checkpointer_connection_info(self) -> str:
+        url = str(self.database_url)
+        scheme, sep, rest = url.partition("://")
+        return f"postgresql://{rest}" if sep and scheme.startswith("postgresql") else url
 
     @property
     def cookie_secure(self) -> bool:
