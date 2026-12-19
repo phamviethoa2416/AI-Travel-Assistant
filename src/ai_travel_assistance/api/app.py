@@ -4,16 +4,29 @@ import logging
 import re
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, AsyncExitStack
+from typing import Any
 
 from fastapi import FastAPI, Request, Response, status, HTTPException
 from fastapi.responses import JSONResponse
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+from langgraph.types import Checkpointer
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ai_travel_assistance import __version__
 from ai_travel_assistance.api.routers import auth, admin, conversations
 from ai_travel_assistance.config import get_settings, Settings
 from ai_travel_assistance.db.session import create_engine, create_sessionmaker
+from ai_travel_assistance.domain.conversations.service import SYSTEM_PROMPT
+from ai_travel_assistance.domain.users.service import SlidingWindowRateLimiter
+from ai_travel_assistance.models.gateway import ModelGateway
+from ai_travel_assistance.models.policies.budget import BudgetGuard, SqlLedger
+from ai_travel_assistance.models.policies.outbound import OutboundPolicy
+from ai_travel_assistance.models.registry import load_models_config, load_routing
 
 logger = logging.getLogger("ai_travel_assistance.api")
 
@@ -26,11 +39,47 @@ def _extract_request_id(header_value: str | None) -> str:
     return uuid.uuid4().hex
 
 
+def build_gateway(settings: Settings, sessionmaker: async_sessionmaker[AsyncSession]) -> ModelGateway:
+    settings.validate_gateway_configs()
+    models = load_models_config(settings.models_config)
+    return ModelGateway(
+        models,
+        load_routing(settings.routing_config, models),
+        OutboundPolicy.from_file(settings.policy_config),
+        BudgetGuard(
+            SqlLedger(sessionmaker),
+            currency=settings.budget_currency,
+            soft_cap=settings.budget_monthly_soft_cap,
+            hard_cap=settings.budget_monthly_hard_cap,
+            per_request_max=settings.budget_per_request_max,
+        ),
+        history_limit=settings.history_limit,
+        model_call_limit=settings.model_call_limit,
+    )
+
+
+async def open_postgres_checkpointer(settings: Settings, stack: AsyncExitStack) -> AsyncPostgresSaver:
+    pool: AsyncConnectionPool[Any] = AsyncConnectionPool(
+        conninfo=settings.checkpointer_connection_info,
+        max_size=settings.checkpointer_pool_size,
+        kwargs={"autocommit": True, "row_factory": dict_row, "prepare_threshold": 0},
+        open=False,
+    )
+    await pool.open()
+    stack.push_async_callback(pool.close)
+
+    saver = AsyncPostgresSaver(pool, serde=JsonPlusSerializer(allowed_msgpack_modules=None))
+    if settings.checkpointer_setup:
+        await saver.setup()
+    return saver
+
+
 def create_app(
         settings: Settings | None = None,
         *,
-        with_gateway: bool = False,
+        with_gateway: bool | None = None,
         gateway: ModelGateway | None = None,
+        checkpointer: Checkpointer = None,
 ) -> FastAPI:
     resolved_settings = settings or get_settings()
 
@@ -48,22 +97,24 @@ def create_app(
             window_seconds=resolved_settings.login_window_seconds,
         )
 
-        if gateway is not None:
-            app.state.gateway = gateway
-        elif with_gateway:
-            resolved_settings.validate_gateway_configs()
-            logger.warning(
-                "with_gateway=True was requested, but no concrete ModelGateway implementation "
-                "is wired yet; gateway endpoints will return 503."
-            )
-            app.state.gateway = None
-        else:
-            app.state.gateway = None
-
-        try:
-            yield
-        finally:
-            await engine.dispose()
+        async with AsyncExitStack() as stack:
+            enabled = resolved_settings.gateway_enabled if with_gateway is None else with_gateway
+            gw = gateway
+            if gw is None and enabled:
+                gw = build_gateway(resolved_settings, app.state.sessionmaker)
+            app.state.gateway = gw
+            app.state.agent = None
+            if gw is not None:
+                saver = checkpointer
+                if saver is None:
+                    saver = await open_postgres_checkpointer(resolved_settings, stack)
+                app.state.agent = gw.build_agent(system_prompt=SYSTEM_PROMPT, checkpointer=saver)
+            try:
+                yield
+            finally:
+                if gw is not None:
+                    await gw.aclose()
+                await engine.dispose()
 
     app = FastAPI(
         title="AI Travel Assistant API",

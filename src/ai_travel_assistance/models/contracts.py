@@ -12,9 +12,8 @@ from pydantic import BaseModel, Field
 LABEL_KEY = "data_label"
 FIELD_KEY = "data_field"
 META_KEY = "travel_assistance"
+CREATED_AT_KEY = "created_at"
 
-
-# CREATED_AT_KEY = "created_at"
 
 class DataLabel(StrEnum):
     PUBLIC = "public"
