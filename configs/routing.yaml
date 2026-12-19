@@ -1,0 +1,11 @@
+version: "1.0-provisional"
+status: provisional
+
+routes:
+  intent: { primary: gpu-llm, fallbacks: [ claude-sonnet ] }
+  extraction: { primary: gpu-llm, fallbacks: [ claude-sonnet ] }
+  tool_calling: { primary: gpu-llm, fallbacks: [ claude-sonnet ] }
+  synthesis: { primary: gpu-llm, fallbacks: [ claude-sonnet ] }
+  planning: { primary: gpu-llm, fallbacks: [ claude-sonnet ] }
+  embedding: { primary: gpu-embedding, fallbacks: [ ] }
+  chat: { primary: gpu-llm, fallbacks: [ claude-sonnet ] }

@@ -1,0 +1,37 @@
+targets:
+  - name: gpu-llm
+    type: openai_compatible
+    model: travel-assisstant-llm
+    base_url: ${TRAVEL_ASSISTANCE_GPU_LLM_BASE_URL:-http://gpu-node:8000/v1}
+    api_key_env: TRAVEL_ASSISTANCE_GPU_API_KEY
+    trust_tier: self_hosted
+    capabilities: [ chat, json_schema, tools, streaming ]
+    cost_model: per_gpu_hour
+    timeout: 180
+    max_retries: 2
+    extra_body:
+      chat_template_kwargs: { enable_thinking: false }
+
+  - name: gpu-embedding
+    type: openai_compatible
+    model: travel-assisstant-embedding
+    base_url: ${TRAVEL_ASSISTANCE_GPU_EMBEDDING_BASE_URL:-http://gpu-node:8001/v1}
+    api_key_env: TRAVEL_ASSISTANCE_GPU_API_KEY
+    trust_tier: self_hosted
+    capabilities: [ embeddings ]
+    cost_model: per_gpu_hour
+    stream: false
+    timeout: 60
+
+  - name: claude-sonnet
+    type: anthropic
+    model: claude-sonnet-5-5
+    base_url: https://api.anthropic.com
+    api_key_env: ANTHROPIC_API_KEY
+    trust_tier: third_party
+    enabled: false
+    capabilities: [ chat, json_schema, tools, streaming ]
+    cost_model: per_token
+    pricing: null
+    timeout: 120
+    max_retries: 2
