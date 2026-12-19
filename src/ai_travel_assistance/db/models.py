@@ -96,38 +96,9 @@ class Conversation(BaseModel):
         Integer, default=1, server_default=text("1"), nullable=False
     )
 
-    messages: Mapped[list[Message]] = relationship(
-        back_populates="conversation",
-        order_by="Message.created_at",
-        cascade="all, delete-orphan",
-        lazy="raise",
-    )
-
     __mapper_args__ = {"version_id_col": version}
     __table_args__ = (
         Index("ix_conversations_owner_id_updated_at", "owner_id", "updated_at"),
-    )
-
-
-class Message(BaseModel):
-    __tablename__ = "messages"
-
-    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
-    conversation_id: Mapped[uuid.UUID] = mapped_column(
-        ForeignKey("conversations.id", ondelete="CASCADE")
-    )
-    role: Mapped[str] = mapped_column(String(16))
-    content: Mapped[str] = mapped_column(Text)
-    model_target: Mapped[str | None] = mapped_column(String(80), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, server_default=func.now()
-    )
-
-    conversation: Mapped[Conversation] = relationship(back_populates="messages", lazy="raise")
-
-    __table_args__ = (
-        CheckConstraint("role IN ('user','assistant','system')", name="role_valid"),
-        Index("ix_messages_conversation_id_created_at", "conversation_id", "created_at"),
     )
 
 
