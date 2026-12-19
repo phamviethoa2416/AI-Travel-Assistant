@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from typing import Annotated
+from typing import Any
 
 from fastapi import Request, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ai_travel_assistance.config import Settings, get_settings
 from ai_travel_assistance.db.models import User
 from ai_travel_assistance.domain.users.service import ROLE_ADMIN, resolve_session
+from ai_travel_assistance.models.gateway import ModelGateway
 
 
 def app_settings(request: Request) -> Settings:
@@ -63,3 +65,15 @@ def gateway(request: Request) -> ModelGateway:
 
 
 GatewayDep = Annotated[ModelGateway, Depends(gateway)]
+
+
+def agent(request: Request) -> Any:
+    compiled = getattr(request.app.state, "agent", None)
+    if compiled is None:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, detail="Agent service unavailable"
+        )
+    return compiled
+
+
+AgentDep = Annotated[Any, Depends(agent)]

@@ -57,11 +57,11 @@ class MessageIn(BaseModel):
 
 class MessageOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-    id: uuid.UUID
+    id: str
     role: str
     content: str
     model_target: str | None
-    created_at: datetime
+    created_at: datetime | None
 
 
 class ConversationIn(BaseModel):
@@ -95,6 +95,7 @@ class ChatReply(BaseModel):
     currency: str
     redactions: list[str]
     budget_warning: bool
+    model_calls: int = 1
 
 
 class CostSummary(BaseModel):

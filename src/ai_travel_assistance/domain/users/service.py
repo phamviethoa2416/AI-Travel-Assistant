@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import math
+import time
 import uuid
+from collections import defaultdict, deque
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -36,6 +39,37 @@ class RateLimitExceededError(ValueError):
     ) -> None:
         super().__init__(message)
         self.retry_after = max(1, retry_after)
+
+
+class SlidingWindowRateLimiter:
+    def __init__(self, *, max_attempts: int, window_seconds: int) -> None:
+        if max_attempts < 1 or window_seconds < 1:
+            raise ValueError("max_attempts and window_seconds must be positive")
+        self.max_attempts = max_attempts
+        self.window_seconds = window_seconds
+        self.failures: dict[str, deque[float]] = defaultdict(deque)
+
+    def prune(self, key: str, now: float) -> deque[float]:
+        hits = self.failures[key]
+        while hits and now - hits[0] >= self.window_seconds:
+            hits.popleft()
+        if not hits:
+            self.failures.pop(key, None)
+            return deque()
+        return hits
+
+    def check(self, key: str) -> None:
+        now = time.monotonic()
+        hits = self.prune(key, now)
+        if len(hits) >= self.max_attempts:
+            retry_after = math.ceil(self.window_seconds - (now - hits[0]))
+            raise RateLimitExceededError(retry_after=retry_after)
+
+    def record_failure(self, key: str) -> None:
+        self.failures[key].append(time.monotonic())
+
+    def reset(self, key: str) -> None:
+        self.failures.pop(key, None)
 
 
 @dataclass(frozen=True, slots=True)
