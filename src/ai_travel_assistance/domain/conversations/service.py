@@ -215,13 +215,13 @@ async def send_message(
     if not cleaned:
         raise ValueError("Message cannot be empty")
 
-    message = HumanMessage(
+    human_message = HumanMessage(
         content=cleaned,
         id=str(uuid.uuid4()),
         response_metadata={CREATED_AT_KEY: utcnow().isoformat()},
     )
 
-    human = label_message(message, DataLabel.TRIP_CONTEXT, "message.user_text")
+    human = label_message(human_message, DataLabel.TRIP_CONTEXT, "message.user_text")
     config = thread_config(conversation.id)
 
     async with _thread_lock(conversation.id):
@@ -258,13 +258,13 @@ async def stream_message(
     if not cleaned:
         raise ValueError("Message cannot be empty")
 
-    message = HumanMessage(
+    human_message = HumanMessage(
         content=cleaned,
         id=str(uuid.uuid4()),
         response_metadata={CREATED_AT_KEY: utcnow().isoformat()},
     )
 
-    human = label_message(message, DataLabel.TRIP_CONTEXT, "message.user_text")
+    human = label_message(human_message, DataLabel.TRIP_CONTEXT, "message.user_text")
     config = thread_config(conversation.id)
 
     async with _thread_lock(conversation.id):

@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     )
 
     database_url: PostgresDsn = Field(
-        default="postgresql+asyncpg://postgres:postgres@localhost:5432/travel_assistance",
+        default=PostgresDsn("postgresql+asyncpg://postgres:postgres@localhost:5432/travel_assistance"),
         description="Database URL",
     )
 

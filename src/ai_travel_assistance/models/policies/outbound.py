@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Any
+from typing import Literal, Any, cast
 
 import yaml
 from langchain_core.messages import BaseMessage, SystemMessage, HumanMessage, AIMessage, ToolMessage
@@ -108,7 +108,7 @@ class OutboundPolicy:
         out = [self.render(m, tier, redactions) for m in messages]
         return RenderedMessages(
             messages=out,
-            system_message=rendered_system,
+            system_message=cast("SystemMessage | None", rendered_system),
             redactions=redactions,
         )
 
