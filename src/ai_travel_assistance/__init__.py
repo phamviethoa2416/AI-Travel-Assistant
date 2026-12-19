@@ -8,7 +8,7 @@ def main() -> None:
 
     uvicorn.run(
         "ai_travel_assistance.api.app:app",
-        host="127.0.0.1",
-        port=8000,
+        host="0.0.0.0",
+        port=8080,
         reload=False,
     )
